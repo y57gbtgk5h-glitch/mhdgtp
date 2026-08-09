@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>パネル一括解析ツール</title>
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #000;
+      color: #fff;
+      overflow: hidden;
+      height: 100vh;
+      display: flex;
+      flex-direction: row;
+    }
+    
+    /* メインエリア */
+    .main-container {
+      flex: 1;
+      height: 100vh;
+      background: #0a0a0a;
+      display: flex;
+      flex-direction: column;
+      padding: 12px;
+      align-items: center;
+    }
+
+    /* ファイル選択エリア */
+    .file-input-wrapper {
+      width: 100%;
+      background: #1c1c1e;
+      border: 2px dashed #444;
+      border-radius: 10px;
+      padding: 12px;
+      text-align: center;
+      margin-bottom: 12px;
+    }
+    input[type="file"] { display: none; }
+    .upload-btn {
+      background: #0a84ff;
+      color: #fff;
+      padding: 8px 16px;
+      border-radius: 6px;
+      font-weight: bold;
+      display: inline-block;
+      cursor: pointer;
+      font-size: 14px;
+    }
+
+    /* 検出状態 */
+    .status {
+      font-size: 12px;
+      color: #30d158;
+      margin-top: 6px;
+    }
+
+    /* 結果カード */
+    .cards-wrapper {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      justify-content: center;
+      max-width: 100%;
+      margin-top: auto;
+      margin-bottom: auto;
+    }
+    .result-card {
+      background: #1c1c1e;
+      border: 2px solid #333;
+      border-radius: 10px;
+      padding: 8px 10px;
+      text-align: center;
+      min-width: 75px;
+    }
+    .result-card.active { border-color: #30d158; box-shadow: 0 0 10px rgba(48, 209, 88, 0.4); }
+    .result-card .num-label { font-size: 14px; color: #8e8e93; font-weight: bold; border-bottom: 1px solid #333; padding-bottom: 2px; }
+    .result-card .arrow { font-size: 10px; color: #555; }
+    .result-card .letter-val { font-size: 36px; font-weight: 900; color: #30d158; line-height: 1; }
+
+    /* 電卓 */
+    .keypad-container {
+      width: 170px;
+      height: 100vh;
+      background: #1c1c1e;
+      padding: 10px 6px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      border-left: 1px solid #333;
+    }
+    .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
+    button { background: #2c2c2e; color: #fff; border: none; border-radius: 6px; font-size: 18px; padding: 10px 0; font-weight: bold; }
+    button:active { background: #48484a; }
+    button.btn-clear { background: #ff453a; font-size: 13px; }
+  </style>
+</head>
+<body>
+
+  <div class="main-container">
+    <div class="file-input-wrapper">
+      <label class="upload-btn">
+        📷 写真/動画を選択して読み込む
+        <input type="file" id="fileInput" accept="image/*,video/*" onchange="handleFile(this.files)">
+      </label>
+      <div class="status" id="status">ファイルを選択してください</div>
+    </div>
+
+    <div class="cards-wrapper">
+      <div class="result-card active" id="card-0"><div class="num-label" id="label-0">---</div><div class="arrow">↓</div><div class="letter-val" id="letter-0">-</div></div>
+      <div class="result-card" id="card-1"><div class="num-label" id="label-1">---</div><div class="arrow">↓</div><div class="letter-val" id="letter-1">-</div></div>
+      <div class="result-card" id="card-2"><div class="num-label" id="label-2">---</div><div class="arrow">↓</div><div class="letter-val" id="letter-2">-</div></div>
+      <div class="result-card" id="card-3"><div class="num-label" id="label-3">---</div><div class="arrow">↓</div><div class="letter-val" id="letter-3">-</div></div>
+      <div class="result-card" id="card-4"><div class="num-label" id="label-4">---</div><div class="arrow">↓</div><div class="letter-val" id="letter-4">-</div></div>
+    </div>
+  </div>
+
+  <div class="keypad-container">
+    <div class="grid">
+      <button onclick="pressNum('1')">1</button>
+      <button onclick="pressNum('2')">2</button>
+      <button onclick="pressNum('3')">3</button>
+      <button onclick="pressNum('4')">4</button>
+      <button onclick="pressNum('5')">5</button>
+      <button onclick="pressNum('6')">6</button>
+      <button onclick="pressNum('7')">7</button>
+      <button onclick="pressNum('8')">8</button>
+      <button onclick="pressNum('9')">9</button>
+      <button class="btn-clear" onclick="clearCurrent()">C</button>
+      <button onclick="pressNum('0')">0</button>
+      <button class="btn-clear" style="font-size: 11px; padding: 10px 2px;" onclick="clearAll()">全消去</button>
+    </div>
+  </div>
+
+  <script>
+    const statusEl = document.getElementById('status');
+    let targetNumbers = ["", "", "", "", ""];
+    let activeIndex = 0;
+    let detectedPairs = {};
+    let worker = null;
+
+    async function initOCR() {
+      worker = await Tesseract.createWorker('eng');
+      await worker.setParameters({
+        tessedit_char_whitelist: '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+        tessedit_pageseg_mode: '11',
+      });
+      statusEl.innerText = "準備完了！ファイルを選択できます";
+    }
+
+    async function handleFile(files) {
+      if (!files || files.length === 0) return;
+      if (!worker) await initOCR();
+
+      const file = files[0];
+      statusEl.innerText = "解析中...しばらくお待ちください";
+
+      const img = new Image();
+      img.src = URL.createObjectURL(file);
+      img.onload = async () => {
+        // 画像の前処理（グレースケール＋コントラスト強調）
+        const canvas = document.createElement('canvas');
+        canvas.width = img.width;
+        canvas.height = img.height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0);
+
+        // OCR実行
+        const ret = await worker.recognize(canvas);
+        parseOCRResult(ret.data.words);
+      };
+    }
+
+    function parseOCRResult(words) {
+      let numbers = [];
+      let letters = [];
+
+      words.forEach(w => {
+        const text = w.text.trim();
+        if (/^\d{3}$/.test(text)) {
+          numbers.push({ text: text, bbox: w.bbox });
+        } else if (/^[A-Z]$/i.test(text)) {
+          letters.push({ text: text.toUpperCase(), bbox: w.bbox });
+        }
+      });
+
+      let count = 0;
+      numbers.forEach(num => {
+        let match = letters.find(lettr => {
+          const numCenterX = (num.bbox.x0 + num.bbox.x1) / 2;
+          const lettrCenterX = (lettr.bbox.x0 + lettr.bbox.x1) / 2;
+          const numCenterY = (num.bbox.y0 + num.bbox.y1) / 2;
+          const lettrCenterY = (lettr.bbox.y0 + lettr.bbox.y1) / 2;
+
+          const xDiff = Math.abs(numCenterX - lettrCenterX);
+          const yDiff = lettrCenterY - numCenterY;
+
+          return xDiff < 200 && yDiff > -50 && yDiff < 350;
+        });
+
+        if (match) {
+          detectedPairs[num.text] = match.text;
+          count++;
+        }
+      });
+
+      statusEl.innerText = `解析完了！ ${count} 個のペアを読み込みました`;
+      updateResults();
+    }
+
+    function pressNum(num) {
+      if (activeIndex >= 5) return;
+      if (targetNumbers[activeIndex].length < 3) {
+        targetNumbers[activeIndex] += num;
+        if (targetNumbers[activeIndex].length === 3) {
+          if (activeIndex < 4) activeIndex++;
+          else activeIndex = 5;
+        }
+        updateUI();
+        updateResults();
+      }
+    }
+
+    function clearCurrent() {
+      if (activeIndex === 5) activeIndex = 4;
+      targetNumbers[activeIndex] = "";
+      updateUI();
+      updateResults();
+    }
+
+    function clearAll() {
+      targetNumbers = ["", "", "", "", ""];
+      activeIndex = 0;
+      updateUI();
+      updateResults();
+    }
+
+    function updateUI() {
+      for (let i = 0; i < 5; i++) {
+        const card = document.getElementById(`card-${i}`);
+        const label = document.getElementById(`label-${i}`);
+        const val = targetNumbers[i];
+        label.innerText = val ? val : `---`;
+        if (i === activeIndex) card.classList.add('active');
+        else card.classList.remove('active');
+      }
+    }
+
+    function updateResults() {
+      for (let i = 0; i < 5; i++) {
+        const letterEl = document.getElementById(`letter-${i}`);
+        const num = targetNumbers[i];
+        if (num.length === 3) {
+          const found = detectedPairs[num];
+          if (found) {
+            letterEl.innerText = found;
+            letterEl.style.color = "#30d158";
+          } else {
+            letterEl.innerText = "?";
+            letterEl.style.color = "#ff453a";
+          }
+        } else {
+          letterEl.innerText = "-";
+          letterEl.style.color = "#30d158";
+        }
+      }
+    }
+
+    window.onload = initOCR;
+  </script>
+</body>
+</html>
